@@ -72,8 +72,18 @@ spec:
           args:
             - |
               set -e
+              set -o pipefail
 
               echo "=== Starting database migration ==="
+
+              # Kubernetes secret values can end in a newline.
+              strip() { printf '%s' "$1" | tr -d '\n\r'; }
+              OLD_DB_HOST=$(strip "$OLD_DB_HOST")
+              OLD_DB_ADMIN=$(strip "$OLD_DB_ADMIN")
+              OLD_DB_NAME=$(strip "$OLD_DB_NAME")
+              NEW_DB_HOST=$(strip "$NEW_DB_HOST")
+              NEW_DB_ADMIN=$(strip "$NEW_DB_ADMIN")
+              NEW_DB_NAME=$(strip "$NEW_DB_NAME")
               echo "Source: $OLD_DB_HOST / $OLD_DB_NAME"
               echo "Target: $NEW_DB_HOST / $NEW_DB_NAME"
 
@@ -84,52 +94,82 @@ spec:
                 exit 1
               fi
 
-              echo "--- Running pg_dump from old database and restoring into Crunchy ---"
-              PGPASSWORD=$OLD_DB_ADMIN_PASS pg_dump \
-                -h $OLD_DB_HOST \
-                -p 5432 \
-                -U $OLD_DB_ADMIN \
-                -d $OLD_DB_NAME \
-                --no-owner \
-                --no-acl \
-                --format=custom \
-                -f /tmp/migration.dump
-
-              echo "--- Dump complete, size: $(du -sh /tmp/migration.dump | cut -f1) ---"
-
-              export PGSSLMODE=require
-              # Strip newlines/carriage returns from secrets (K8s can have trailing newlines)
-              NEW_DB_HOST=$(printf '%s' "$NEW_DB_HOST" | tr -d '\n\r')
-              NEW_DB_NAME=$(printf '%s' "$NEW_DB_NAME" | tr -d '\n\r')
-              NEW_DB_ADMIN=$(printf '%s' "$NEW_DB_ADMIN" | tr -d '\n\r')
               NEW_PASS_ESC=$(printf '%s' "$NEW_DB_ADMIN_PASS" | tr -d '\n\r' | sed 's/\\/\\\\/g; s/:/\\:/g')
               printf '%s:5432:%s:%s:%s\n' "$NEW_DB_HOST" "$NEW_DB_NAME" "$NEW_DB_ADMIN" "$NEW_PASS_ESC" > /tmp/.pgpass.new
               chmod 600 /tmp/.pgpass.new
               export PGPASSFILE=/tmp/.pgpass.new
+              old_psql() { PGPASSWORD="$OLD_DB_ADMIN_PASS" psql -X -q -h "$OLD_DB_HOST" -p 5432 -U "$OLD_DB_ADMIN" -d "$OLD_DB_NAME" -v ON_ERROR_STOP=1 "$@"; }
+              new_psql() { PGSSLMODE=require psql -X -q -h "$NEW_DB_HOST" -p 5432 -U "$NEW_DB_ADMIN" -d "$NEW_DB_NAME" -v ON_ERROR_STOP=1 "$@"; }
+
+              # The new database is a copy of the old one, owners and privileges included. Each cluster's database
+              # and its operator-managed role are named after the cluster, so the old cluster's name stands for the
+              # new cluster's wherever a role name is granted or compared below.
+
+              echo "--- Dumping the old database, with owners, privileges and default privileges ---"
+              PGPASSWORD="$OLD_DB_ADMIN_PASS" pg_dump -h "$OLD_DB_HOST" -p 5432 -U "$OLD_DB_ADMIN" -d "$OLD_DB_NAME" \
+                --format=custom -f /tmp/migration.dump
+              echo "--- Dump complete, size: $(du -sh /tmp/migration.dump | cut -f1) ---"
+
+              echo "--- Checking that every role the old database references exists in the new cluster ---"
+              cat > /tmp/referenced-roles.sql <<'SQL'
+              SELECT DISTINCT r.rolname
+              FROM (
+                SELECT relowner AS oid FROM pg_class
+                UNION ALL SELECT nspowner FROM pg_namespace
+                UNION ALL SELECT proowner FROM pg_proc
+                UNION ALL SELECT typowner FROM pg_type
+                UNION ALL SELECT defaclrole FROM pg_default_acl
+                UNION ALL SELECT (aclexplode(relacl)).grantee FROM pg_class WHERE relacl IS NOT NULL
+                UNION ALL SELECT (aclexplode(attacl)).grantee FROM pg_attribute WHERE attacl IS NOT NULL
+                UNION ALL SELECT (aclexplode(nspacl)).grantee FROM pg_namespace WHERE nspacl IS NOT NULL
+                UNION ALL SELECT (aclexplode(proacl)).grantee FROM pg_proc WHERE proacl IS NOT NULL
+                UNION ALL SELECT (aclexplode(typacl)).grantee FROM pg_type WHERE typacl IS NOT NULL
+                UNION ALL SELECT (aclexplode(defaclacl)).grantee FROM pg_default_acl
+              ) referenced
+              JOIN pg_roles r ON r.oid = referenced.oid
+              ORDER BY 1;
+              SQL
+              old_psql -At -f /tmp/referenced-roles.sql > /tmp/referenced-roles.txt
+              echo "Referenced roles: $(tr '\n' ' ' < /tmp/referenced-roles.txt)"
+              MISSING=""
+              for role in $(cat /tmp/referenced-roles.txt); do
+                # biohub_api is created below, before the restore.
+                if [ "$role" = "biohub_api" ]; then continue; fi
+                FOUND=$(echo "SELECT 1 FROM pg_roles WHERE rolname = :'role';" | new_psql -At -v role="$role")
+                if [ -z "$FOUND" ]; then MISSING="$MISSING $role"; fi
+              done
+              if [ -n "$MISSING" ]; then
+                echo "ERROR: the old database references roles the new cluster does not have:$MISSING"
+                echo "Nothing has been changed in the new database. Create the roles there and run the migration again."
+                exit 1
+              fi
 
               echo "--- Clean new database completely (drop all extensions and non-system schemas) ---"
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=0 -c "
+              new_psql -v ON_ERROR_STOP=0 -c "
                 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();
-              "
-              for ext in $(psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -t -A -v ON_ERROR_STOP=0 -c "SELECT extname FROM pg_extension WHERE extname != 'plpgsql'"); do
+              " > /dev/null
+              for ext in $(new_psql -t -A -v ON_ERROR_STOP=0 -c "SELECT extname FROM pg_extension WHERE extname != 'plpgsql'"); do
                 echo "Dropping extension $ext"
-                psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=0 -c "DROP EXTENSION IF EXISTS \"$ext\" CASCADE;"
+                new_psql -v ON_ERROR_STOP=0 -c "DROP EXTENSION IF EXISTS \"$ext\" CASCADE;"
               done
-              for schema in $(psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -t -A -v ON_ERROR_STOP=0 -c "SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND nspname NOT LIKE 'pg_temp%'"); do
+              for schema in $(new_psql -t -A -v ON_ERROR_STOP=0 -c "SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND nspname NOT LIKE 'pg_temp%'"); do
                 echo "Dropping schema $schema"
-                psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=0 -c "DROP SCHEMA IF EXISTS \"$schema\" CASCADE;"
+                new_psql -v ON_ERROR_STOP=0 -c "DROP SCHEMA IF EXISTS \"$schema\" CASCADE;"
               done
-              echo "--- Recreate public schema (pg_restore expects it for extensions and tables) ---"
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=1 -c "
+              echo "--- Recreate the public schema as a new database has it ---"
+              # pg_dump records the public schema only where it differs from a new database's, so the restore
+              # reproduces the old database's public schema only on top of that starting point.
+              new_psql -c "
                 CREATE SCHEMA IF NOT EXISTS public;
-                GRANT ALL ON SCHEMA public TO postgres;
-                GRANT ALL ON SCHEMA public TO public;
+                ALTER SCHEMA public OWNER TO pg_database_owner;
+                REVOKE ALL ON SCHEMA public FROM PUBLIC;
+                GRANT USAGE ON SCHEMA public TO PUBLIC;
               "
               echo "--- New database cleaned ---"
 
-              echo "--- Create biohub_api role with new password (must exist before restore so ACLs can be restored) ---"
+              echo "--- Create biohub_api role with the new password (it must exist before the restore names it) ---"
               ESCAPED=$(echo "$NEW_DB_APP_PASS" | sed "s/'/''/g")
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=1 -c "
+              new_psql -c "
                 DO \$\$
                 BEGIN
                   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'biohub_api') THEN
@@ -141,50 +181,127 @@ spec:
               "
               echo "biohub_api role ready."
 
-              echo "--- Restoring into Crunchy database (sectioned to reduce connection timeout risk) ---"
-              echo "--- Restore schema (pre-data) ---"
-              pg_restore -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME \
-                --no-owner --section=pre-data -j 4 /tmp/migration.dump
-              echo "--- Restore data ---"
-              pg_restore -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME \
-                --no-owner --section=data -j 4 /tmp/migration.dump
-              echo "--- Restore indexes, constraints, triggers (post-data) ---"
-              pg_restore -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME \
-                --no-owner --section=post-data -j 4 /tmp/migration.dump
+              echo "--- Copying role settings (search_path, statement_timeout, ...) from the old cluster ---"
+              # Operator-internal roles keep whatever the operator gives them; the comparison below still checks them.
+              PGPASSWORD="$OLD_DB_ADMIN_PASS" pg_dumpall -h "$OLD_DB_HOST" -p 5432 -U "$OLD_DB_ADMIN" -l "$OLD_DB_NAME" \
+                --roles-only --no-role-passwords > /tmp/roles.sql
+              : > /tmp/role-settings.sql
+              for role in $(cat /tmp/referenced-roles.txt); do
+                case "$role" in
+                  postgres|pg_*|_crunchyrepl|ccp_monitoring|pgbouncer|"$OLD_DB_NAME") continue ;;
+                esac
+                echo "ALTER ROLE \"$role\" RESET ALL;" >> /tmp/role-settings.sql
+                grep -E "^ALTER ROLE (\"$role\"|$role) SET " /tmp/roles.sql >> /tmp/role-settings.sql || true
+              done
+              cat /tmp/role-settings.sql
+              new_psql -f /tmp/role-settings.sql
 
-              # Ensure password is set after restore (restore may have overwritten role)
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=1 -c "ALTER USER biohub_api PASSWORD '${ESCAPED}';"
-              echo "biohub_api password confirmed."
+              echo "--- Restoring into the new database (as postgres, keeping owners and privileges) ---"
+              PGSSLMODE=require pg_restore -h "$NEW_DB_HOST" -p 5432 -U "$NEW_DB_ADMIN" -d "$NEW_DB_NAME" \
+                --clean --if-exists /tmp/migration.dump
 
-              echo "--- Set search_path and re-grant ACLs for biohub_api (dump used --no-acl; role defaults not in dump) ---"
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=1 -c "
-                ALTER ROLE biohub_api SET search_path TO biohub, public, biohub_dapi_v1;
-                GRANT USAGE ON SCHEMA biohub TO biohub_api;
-                GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA biohub TO biohub_api;
-                GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA biohub TO biohub_api;
-                GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA biohub TO biohub_api;
-              "
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=0 -c "
-                GRANT USAGE ON SCHEMA biohub_dapi_v1 TO biohub_api;
-                GRANT ALL ON ALL TABLES IN SCHEMA biohub_dapi_v1 TO biohub_api;
-                GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA biohub_dapi_v1 TO biohub_api;
-                GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA biohub_dapi_v1 TO biohub_api;
-              " || true
-              echo "biohub_api search_path and ACLs set."
+              echo "--- Copying the database's own privileges (CONNECT, CREATE, TEMPORARY) ---"
+              # pg_dump leaves out the database object itself, so its privileges are copied here.
+              cat > /tmp/database-grants.sql <<'SQL'
+              SELECT format('GRANT %s ON DATABASE %I TO %s;', a.privilege_type, :'newdb',
+                CASE WHEN a.grantee = 0 THEN 'PUBLIC'
+                     ELSE quote_ident(CASE WHEN r.rolname = :'olddb' THEN :'newdb' ELSE r.rolname END) END)
+              FROM pg_database d
+              CROSS JOIN LATERAL aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+              LEFT JOIN pg_roles r ON r.oid = a.grantee
+              WHERE d.datname = current_database()
+              ORDER BY 1;
+              SQL
+              old_psql -At -v olddb="$OLD_DB_NAME" -v newdb="$NEW_DB_NAME" -f /tmp/database-grants.sql > /tmp/database-grants.out.sql
+              cat /tmp/database-grants.out.sql
+              new_psql -f /tmp/database-grants.out.sql
 
-              echo "--- Re-establish default privileges for biohub_api (dump used --no-acl, which drops them) ---"
-              # Tables, functions, types and sequences that later migrations create are owned by postgres, and
-              # reach biohub_api only through these defaults; they match the grants the release migration made.
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=1 -c "
-                ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA biohub, public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO biohub_api;
-                ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA biohub, public GRANT EXECUTE ON FUNCTIONS TO biohub_api;
-                ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA biohub, public GRANT USAGE ON TYPES TO biohub_api;
-                ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA biohub, public GRANT USAGE, SELECT ON SEQUENCES TO biohub_api;
-              "
-              psql -h "$NEW_DB_HOST" -p 5432 -U $NEW_DB_ADMIN -d $NEW_DB_NAME -v ON_ERROR_STOP=0 -c "
-                ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA biohub_dapi_v1 GRANT ALL ON TABLES TO biohub_api;
-              " || true
-              echo "biohub_api default privileges set."
+              echo "--- Comparing owners, privileges, role settings and row counts between the old and new databases ---"
+              # Every access-control fact a role can hold in this database, one line each. An ACL equal to the
+              # built-in default is written out in full, and its entries sorted, so equal access compares equal
+              # however it was granted. Objects that belong to an extension are left out: they come from the
+              # extension's own (newer) version, not from the dump.
+              cat > /tmp/permissions.sql <<'SQL'
+              SELECT * FROM (
+                SELECT 'schema' AS kind, n.nspname AS name, pg_get_userbyid(n.nspowner) AS owner,
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(coalesce(n.nspacl, acldefault('n', n.nspowner))) x) AS acl
+                FROM pg_namespace n
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
+                UNION ALL
+                SELECT 'relation ' || c.relkind::text, n.nspname || '.' || c.relname, pg_get_userbyid(c.relowner),
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(coalesce(c.relacl, acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::"char", c.relowner))) x)
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+                UNION ALL
+                SELECT 'column', n.nspname || '.' || c.relname || '.' || a.attname, '',
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(a.attacl) x)
+                FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE a.attacl IS NOT NULL AND NOT a.attisdropped AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                UNION ALL
+                SELECT 'function', n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', pg_get_userbyid(p.proowner),
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(coalesce(p.proacl, acldefault('f', p.proowner))) x)
+                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+                UNION ALL
+                SELECT 'type', n.nspname || '.' || t.typname, pg_get_userbyid(t.typowner),
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(coalesce(t.typacl, acldefault('T', t.typowner))) x)
+                FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE t.typtype IN ('d', 'e', 'r', 'm') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+                UNION ALL
+                SELECT 'default privileges', coalesce(n.nspname, '(every schema)') || ' ' || d.defaclobjtype::text, pg_get_userbyid(d.defaclrole),
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(d.defaclacl) x)
+                FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+                UNION ALL
+                SELECT 'database', d.datname, pg_get_userbyid(d.datdba),
+                       (SELECT string_agg(x::text, ' ' ORDER BY x::text) FROM unnest(coalesce(d.datacl, acldefault('d', d.datdba))) x)
+                FROM pg_database d WHERE d.datname = current_database()
+                UNION ALL
+                SELECT 'role', r.rolname, '',
+                       concat_ws(' ', 'super=' || r.rolsuper, 'inherit=' || r.rolinherit, 'createrole=' || r.rolcreaterole,
+                                 'createdb=' || r.rolcreatedb, 'login=' || r.rolcanlogin, 'replication=' || r.rolreplication,
+                                 'bypassrls=' || r.rolbypassrls, 'connlimit=' || r.rolconnlimit)
+                FROM pg_roles r WHERE r.rolname !~ '^pg_'
+                UNION ALL
+                SELECT 'role settings', r.rolname || CASE WHEN s.setdatabase = 0 THEN '' ELSE ' (this database)' END, '',
+                       array_to_string(s.setconfig, ' ; ')
+                FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+                WHERE s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+                UNION ALL
+                SELECT 'membership', m.rolname || ' in ' || g.rolname, '', 'admin=' || am.admin_option
+                FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member JOIN pg_roles g ON g.oid = am.roleid
+                WHERE m.rolname !~ '^pg_'
+              ) access_control
+              ORDER BY 1, 2, 3, 4;
+              SQL
+              cat > /tmp/row-counts.sql <<'SQL'
+              SELECT format('SELECT %L, count(*) FROM %I.%I', n.nspname || '.' || c.relname, n.nspname, c.relname)
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind IN ('r', 'p') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+              ORDER BY 1 \gexec
+              SQL
+              old_psql -At -F '|' -f /tmp/permissions.sql | sed "s/$OLD_DB_NAME/$NEW_DB_NAME/g" > /tmp/permissions.old
+              new_psql -At -F '|' -f /tmp/permissions.sql > /tmp/permissions.new
+              old_psql -At -F '|' -f /tmp/row-counts.sql > /tmp/row-counts.old
+              new_psql -At -F '|' -f /tmp/row-counts.sql > /tmp/row-counts.new
+              FAILED=""
+              if ! diff /tmp/permissions.old /tmp/permissions.new; then
+                echo "ERROR: owners, privileges or role settings differ (< old database, > new database)."
+                FAILED=1
+              fi
+              if ! diff /tmp/row-counts.old /tmp/row-counts.new; then
+                echo "ERROR: row counts differ (< old database, > new database)."
+                FAILED=1
+              fi
+              if [ -n "$FAILED" ]; then
+                echo "The apps still point at the old database. Fix the difference and run the migration again."
+                exit 1
+              fi
+              echo "Match: $(wc -l < /tmp/permissions.new) access-control entries and $(wc -l < /tmp/row-counts.new) tables' row counts are identical."
 
               echo "=== Migration complete ==="
           env:
