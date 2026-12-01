@@ -22,7 +22,7 @@ export const POST: Operation = [
           discriminator: 'SystemRole'
         },
         {
-          validProjectPermissions: [PROJECT_PERMISSION.COORDINATOR, PROJECT_PERMISSION.COLLABORATOR],
+          validProjectPermissions: [PROJECT_PERMISSION.COORDINATOR],
           projectId: Number(req.body.projectId),
           discriminator: 'ProjectPermission'
         }
