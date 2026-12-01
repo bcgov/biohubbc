@@ -79,13 +79,11 @@ describe('survey', () => {
         {
           submissionComment: 'test'
         },
-        [
-          {
-            guid: systemUser.user_guid,
-            identifier: systemUser.user_identifier,
-            identitySource: systemUser.identity_source
-          }
-        ]
+        {
+          guid: systemUser.user_guid,
+          identifier: systemUser.user_identifier,
+          identitySource: systemUser.identity_source
+        }
       );
     });
 
