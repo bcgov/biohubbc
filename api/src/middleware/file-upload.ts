@@ -13,7 +13,7 @@ import multer from 'multer';
  */
 export const getFileUploadRequestHandler = (maxFileSize: number, maxNumFiles: number): RequestHandler => {
   return multer({
-    storage: multer.memoryStorage(), // TODO change to local/PVC storage and stream file uploads to S3?
+    storage: multer.memoryStorage(), // Files are held in memory, rather than local/PVC storage or streamed to S3
     limits: { fileSize: maxFileSize }
   }).array('media', maxNumFiles);
 };

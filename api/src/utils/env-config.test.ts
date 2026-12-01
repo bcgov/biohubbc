@@ -14,7 +14,7 @@ describe('getEnvironmentVariable', () => {
     try {
       getEnvironmentVariable(key);
     } catch (error) {
-      expect(error instanceof z.ZodError).to.equal(true);
+      expect(error).to.be.instanceOf(z.ZodError);
       return;
     }
 
@@ -36,7 +36,7 @@ describe('getEnvironmentVariable', () => {
   it('returns undefined if an optional variable is missing', () => {
     stubEnv({});
 
-    expect(getEnvironmentVariable('FEATURE_FLAGS')).to.equal(undefined);
+    expect(getEnvironmentVariable('FEATURE_FLAGS')).to.be.undefined;
   });
 
   it('throws if a required variable is missing', () => {

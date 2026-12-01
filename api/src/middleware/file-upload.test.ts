@@ -20,7 +20,11 @@ describe('getFileUploadRequestHandler', () => {
     const app = express();
 
     app.post('/', getFileUploadRequestHandler(MAX_UPLOAD_FILE_SIZE, MAX_UPLOAD_NUM_FILES), (req, res) => {
-      res.json({ count: (req.files as Express.Multer.File[]).length });
+      if (!Array.isArray(req.files)) {
+        throw new TypeError('Expected req.files to be an array');
+      }
+
+      res.json({ count: req.files.length });
     });
 
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
