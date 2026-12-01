@@ -1,4 +1,5 @@
 import chai, { expect } from 'chai';
+import { Knex } from 'knex';
 import { QueryResult } from 'pg';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
@@ -40,6 +41,19 @@ describe('AnalyticsRepository', () => {
       const response = await analyticsRepository.getObservationCountByGroup([], [], [], []);
 
       expect(response).to.be.an('array');
+    });
+
+    it('casts the bound measurement ids to text', async () => {
+      const knexStub = sinon.stub().resolves({ rows: [], rowCount: 0 });
+
+      const analyticsRepository = new AnalyticsRepository(getMockDBConnection({ knex: knexStub }));
+
+      await analyticsRepository.getObservationCountByGroup([1], ['itis_tsn'], ['quant1', 'quant2'], ['qual1']);
+
+      const { sql } = (knexStub.firstCall.args[0] as Knex.QueryBuilder).toSQL().toNative();
+
+      expect(sql).to.match(/jsonb_build_object\(\$\d+::text, "quant1", \$\d+::text, "quant2"\) as quant_measurements/);
+      expect(sql).to.match(/jsonb_build_object\(\$\d+::text, "qual1"\) as qual_measurements/);
     });
 
     it('Creates and executes sql query with non-empty params', async () => {

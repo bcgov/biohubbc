@@ -18,6 +18,7 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import NodeClam from 'clamscan';
 import { Readable } from 'stream';
+import { getEnvironmentVariable } from './env-config';
 import { getLogger } from './logger';
 
 const defaultLog = getLogger('/api/src/utils/file-utils');
@@ -31,7 +32,7 @@ export const _getClamAvScanner = async (): Promise<NodeClam> => {
   return new NodeClam().init({
     clamdscan: {
       host: process.env.CLAMAV_HOST,
-      port: process.env.CLAMAV_PORT
+      port: getEnvironmentVariable('CLAMAV_PORT')
     }
   });
 };

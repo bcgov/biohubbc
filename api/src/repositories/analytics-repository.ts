@@ -196,17 +196,18 @@ export class AnalyticsRepository extends BaseRepository {
 
     queryBuilder.select(groupByColumns.map((column) => knex.raw('??', [column])));
 
+    // Note: The keys must be cast, as Postgres cannot infer the type of a parameter passed to jsonb_build_object
     // Measurement properties are objects of {'<critterbase_taxon_measurement_id>' : '<value>', '<critterbase_taxon_measurement_id>' : '<value>'}
     queryBuilder.select(
       knex.raw(
-        `jsonb_build_object(${groupByQuantitativeMeasurements.map(() => '?, ??').join(', ')}) as quant_measurements`,
+        `jsonb_build_object(${groupByQuantitativeMeasurements.map(() => '?::text, ??').join(', ')}) as quant_measurements`,
         groupByQuantitativeMeasurements.flatMap((column) => [column, column])
       )
     );
 
     queryBuilder.select(
       knex.raw(
-        `jsonb_build_object(${groupByQualitativeMeasurements.map(() => '?, ??').join(', ')}) as qual_measurements`,
+        `jsonb_build_object(${groupByQualitativeMeasurements.map(() => '?::text, ??').join(', ')}) as qual_measurements`,
         groupByQualitativeMeasurements.flatMap((column) => [column, column])
       )
     );
