@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import chai, { expect } from 'chai';
 import fs from 'fs';
 import { describe } from 'mocha';
@@ -12,6 +12,7 @@ import sinonChai from 'sinon-chai';
 import * as tarStream from 'tar-stream';
 import { getMockDBConnection } from '../__mocks__/db';
 import { SYSTEM_IDENTITY_SOURCE } from '../constants/database';
+import { PROJECT_ROLE } from '../constants/roles';
 import { SurveyObservationRecord } from '../database-models/survey_observation';
 import { ApiError, ApiErrorType } from '../errors/api-error';
 import {
@@ -32,7 +33,8 @@ import { SurveyHabitatFeatureService } from './habitat-feature-services/survey-h
 import { HistoryPublishService } from './history-publish-service';
 import { KeycloakService } from './keycloak-service';
 import { ObservationService } from './observation-services/observation-service';
-import { PlatformService } from './platform-service';
+import { BIOHUB_MAX_SUBMITTERS, PlatformService, SubmitterCandidate } from './platform-service';
+import { ProjectParticipationService } from './project-participation-service';
 import { SamplePeriodService } from './sample-period-service';
 import { SampleSiteService } from './sample-site-service';
 import { SampleTechniqueService } from './sample-technique-service';
@@ -44,6 +46,31 @@ import { TelemetryDeviceService } from './telemetry-services/telemetry-device-se
 import { TelemetryVendorService } from './telemetry-services/telemetry-vendor-service';
 
 chai.use(sinonChai);
+
+const publisher = {
+  guid: '11111111-1111-1111-1111-111111111111',
+  identifier: 'JSMITH',
+  identitySource: SYSTEM_IDENTITY_SOURCE.IDIR as const
+};
+
+/**
+ * Builds a SIMS user who may be sent to BioHub as a submitter.
+ *
+ * @param {number} systemUserId
+ * @param {Partial<SubmitterCandidate>} [overrides]
+ * @return {*}  {SubmitterCandidate}
+ */
+const buildSubmitterCandidate = (
+  systemUserId: number,
+  overrides?: Partial<SubmitterCandidate>
+): SubmitterCandidate => ({
+  system_user_id: systemUserId,
+  user_guid: `guid-${systemUserId}`,
+  user_identifier: `USER${systemUserId}`,
+  identity_source: SYSTEM_IDENTITY_SOURCE.IDIR,
+  record_end_date: null,
+  ...overrides
+});
 
 describe('PlatformService', () => {
   afterEach(() => {
@@ -77,7 +104,7 @@ describe('PlatformService', () => {
       const taxon = await platformService.getTaxonByScientificName('Alces alces');
 
       expect(axiosStub.getCall(0).args[1]?.headers?.authorization).to.equal('Bearer token');
-      expect(axiosStub.getCall(0).args[1]?.params.terms).to.deep.equal(['Alces', 'alces']);
+      expect(axiosStub.getCall(0).args[1]?.params).to.deep.equal({ terms: ['Alces', 'alces'] });
 
       expect(taxon).to.deep.equal({ tsn: 1, scientificName: 'alces alces' });
     });
@@ -108,7 +135,7 @@ describe('PlatformService', () => {
       const taxon = await platformService.getTaxonByScientificName('Alces alces');
 
       expect(axiosStub.getCall(0).args[1]?.headers?.authorization).to.equal('Bearer token');
-      expect(axiosStub.getCall(0).args[1]?.params.terms).to.deep.equal(['Alces', 'alces']);
+      expect(axiosStub.getCall(0).args[1]?.params).to.deep.equal({ terms: ['Alces', 'alces'] });
 
       expect(taxon).to.be.null;
     });
@@ -128,13 +155,22 @@ describe('PlatformService', () => {
       const taxon = await platformService.getTaxonByScientificName('Alces alces');
 
       expect(axiosStub.getCall(0).args[1]?.headers?.authorization).to.equal('Bearer token');
-      expect(axiosStub.getCall(0).args[1]?.params.terms).to.deep.equal(['Alces', 'alces']);
+      expect(axiosStub.getCall(0).args[1]?.params).to.deep.equal({ terms: ['Alces', 'alces'] });
 
       expect(taxon).to.be.null;
     });
   });
 
   describe('submitSurveyToBioHub', () => {
+    let getProjectParticipantsStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      sinon.stub(SurveyService.prototype, 'getSurveyData').resolves({ project_id: 20 } as any);
+      getProjectParticipantsStub = sinon
+        .stub(ProjectParticipationService.prototype, 'getProjectParticipants')
+        .resolves([]);
+    });
+
     afterEach(() => {
       sinon.restore();
     });
@@ -146,7 +182,7 @@ describe('PlatformService', () => {
       const platformService = new PlatformService(mockDBConnection);
 
       try {
-        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, []);
+        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
         expect.fail();
       } catch (error) {
         expect((error as Error).message).to.equal('Publishing to BioHub is not currently enabled.');
@@ -185,16 +221,25 @@ describe('PlatformService', () => {
 
       const _initiateSubmissionUploadStub = sinon
         .stub(PlatformService.prototype, '_initiateSubmissionUpload')
-        .rejects(new ApiError(ApiErrorType.UNKNOWN, 'Failed to initiate submission upload to BioHub'));
+        .rejects(
+          new ApiError(ApiErrorType.UNKNOWN, 'Failed to initiate submission upload to BioHub: User account is inactive')
+        );
+      const insertSurveyMetadataPublishRecordStub = sinon
+        .stub(HistoryPublishService.prototype, 'insertSurveyMetadataPublishRecord')
+        .resolves();
 
       try {
-        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, []);
+        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
         expect.fail('Should have thrown an error');
       } catch (error) {
         const noSurveyAttachments: unknown[] = [];
         const noReportAttachments: unknown[] = [];
 
-        expect((error as Error).message).to.include('Failed to initiate submission upload to BioHub');
+        expect((error as Error).message).to.equal(
+          'Failed to initiate submission upload to BioHub: User account is inactive'
+        );
+        // A BioHub rejection must not record a publish
+        expect(insertSurveyMetadataPublishRecordStub).to.not.have.been.called;
         expect(getKeycloakServiceTokenStub).to.have.been.calledOnce;
         expect(_generateSurveyDataPackageStub).to.have.been.calledOnceWith(
           1,
@@ -212,12 +257,17 @@ describe('PlatformService', () => {
 
       const mockDBConnection = getMockDBConnection();
       const platformService = new PlatformService(mockDBConnection);
+
+      // First publish: the publisher and every project participant are sent, once each
+      getProjectParticipantsStub.resolves([
+        buildSubmitterCandidate(1, { user_guid: publisher.guid.toUpperCase(), user_identifier: publisher.identifier }),
+        buildSubmitterCandidate(2),
+        buildSubmitterCandidate(3, { identity_source: SYSTEM_IDENTITY_SOURCE.BCEID_BUSINESS })
+      ]);
       const submitters = [
-        {
-          guid: '11111111-1111-1111-1111-111111111111',
-          identifier: 'JSMITH',
-          identitySource: SYSTEM_IDENTITY_SOURCE.IDIR
-        }
+        publisher,
+        { guid: 'guid-2', identifier: 'USER2', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR },
+        { guid: 'guid-3', identifier: 'USER3', identitySource: SYSTEM_IDENTITY_SOURCE.BCEID_BUSINESS }
       ];
 
       sinon.stub(HistoryPublishService.prototype, 'getSurveyMetadataPublishRecord').resolves(null);
@@ -273,7 +323,7 @@ describe('PlatformService', () => {
         .stub(HistoryPublishService.prototype, 'insertSurveyMetadataPublishRecord')
         .resolves();
 
-      const response = await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, submitters);
+      const response = await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
 
       const noSurveyAttachments: unknown[] = [];
       const noReportAttachments: unknown[] = [];
@@ -294,6 +344,7 @@ describe('PlatformService', () => {
         null,
         submitters
       );
+      expect(getProjectParticipantsStub).to.have.been.calledOnceWith(20);
       expect(_uploadTarFilePartsStub).to.have.been.calledOnce;
       expect(_completeSubmissionUploadStub).to.have.been.calledOnceWith(
         'token',
@@ -333,6 +384,10 @@ describe('PlatformService', () => {
           { id: 'test-survey-root-id', type: BiohubFeatureType.SURVEY, properties: {}, content: [], parent: null }
         ]);
       sinon.stub(PlatformService.prototype, '_createTarArchive').resolves();
+      getProjectParticipantsStub.resolves([
+        { ...buildSubmitterCandidate(2), project_role_names: [PROJECT_ROLE.COORDINATOR] },
+        { ...buildSubmitterCandidate(3), project_role_names: [PROJECT_ROLE.COLLABORATOR] }
+      ]);
 
       sinon.stub(fs, 'statSync').callsFake(() => ({ size: 1024 }));
       sinon.stub(fs, 'unlinkSync').callsFake(() => {});
@@ -358,7 +413,7 @@ describe('PlatformService', () => {
         .stub(HistoryPublishService.prototype, 'insertSurveyMetadataPublishRecord')
         .resolves();
 
-      const response = await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, []);
+      const response = await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
 
       expect(_initiateSubmissionUploadStub).to.have.been.calledOnceWith(
         'token',
@@ -366,13 +421,180 @@ describe('PlatformService', () => {
         { id: '123-456-789', name: 'Test', description: 'Test Description' },
         'test',
         existingSubmissionUuid,
-        []
+        [publisher, { guid: 'guid-2', identifier: 'USER2', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR }]
       );
+      // A re-publish sends the person publishing and the project Coordinators, to manage the new upload
+      expect(getProjectParticipantsStub).to.have.been.calledOnceWith(20);
       expect(insertSurveyMetadataPublishRecordStub).to.have.been.calledOnceWith({
         survey_id: 1,
         submission_uuid: existingSubmissionUuid
       });
       expect(response).to.eql({ submission_uuid: existingSubmissionUuid });
+    });
+  });
+
+  describe('_getSurveySubmitters', () => {
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('returns the publisher and the participants of the survey project on a first publish', async () => {
+      const platformService = new PlatformService(getMockDBConnection());
+
+      sinon.stub(SurveyService.prototype, 'getSurveyData').resolves({ project_id: 20 } as any);
+      const getProjectParticipantsStub = sinon
+        .stub(ProjectParticipationService.prototype, 'getProjectParticipants')
+        .resolves([
+          { ...buildSubmitterCandidate(2), project_role_names: [PROJECT_ROLE.OBSERVER] },
+          { ...buildSubmitterCandidate(3), project_role_names: [PROJECT_ROLE.COORDINATOR] }
+        ] as any);
+
+      const submitters = await platformService._getSurveySubmitters(1, publisher, false);
+
+      expect(getProjectParticipantsStub).to.have.been.calledOnceWith(20);
+      expect(submitters).to.eql([
+        publisher,
+        { guid: 'guid-2', identifier: 'USER2', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR },
+        { guid: 'guid-3', identifier: 'USER3', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR }
+      ]);
+    });
+
+    it('returns the publisher and only the project Coordinators on a re-publish', async () => {
+      const platformService = new PlatformService(getMockDBConnection());
+
+      sinon.stub(SurveyService.prototype, 'getSurveyData').resolves({ project_id: 20 } as any);
+      const getProjectParticipantsStub = sinon
+        .stub(ProjectParticipationService.prototype, 'getProjectParticipants')
+        .resolves([
+          { ...buildSubmitterCandidate(2), project_role_names: [PROJECT_ROLE.COORDINATOR] },
+          { ...buildSubmitterCandidate(3), project_role_names: [PROJECT_ROLE.COLLABORATOR] },
+          { ...buildSubmitterCandidate(4), project_role_names: [PROJECT_ROLE.OBSERVER] },
+          // An ended Coordinator is never sent
+          {
+            ...buildSubmitterCandidate(5, { record_end_date: '2026-01-01' }),
+            project_role_names: [PROJECT_ROLE.COORDINATOR]
+          }
+        ] as any);
+
+      const submitters = await platformService._getSurveySubmitters(1, publisher, true);
+
+      expect(getProjectParticipantsStub).to.have.been.calledOnceWith(20);
+      expect(submitters).to.eql([
+        publisher,
+        { guid: 'guid-2', identifier: 'USER2', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR }
+      ]);
+    });
+
+    it('fails before the archive is built when too many people need access', async () => {
+      const platformService = new PlatformService(getMockDBConnection());
+
+      sinon.stub(HistoryPublishService.prototype, 'getSurveyMetadataPublishRecord').resolves(null);
+      sinon.stub(SurveyService.prototype, 'getSurveyData').resolves({ project_id: 20 } as any);
+      sinon
+        .stub(ProjectParticipationService.prototype, 'getProjectParticipants')
+        .resolves(
+          Array.from({ length: BIOHUB_MAX_SUBMITTERS }, (_, index) => buildSubmitterCandidate(index + 2)) as any
+        );
+      const getKeycloakServiceTokenStub = sinon.stub(KeycloakService.prototype, 'getKeycloakServiceToken');
+      const _initiateSubmissionUploadStub = sinon.stub(PlatformService.prototype, '_initiateSubmissionUpload');
+      const insertSurveyMetadataPublishRecordStub = sinon.stub(
+        HistoryPublishService.prototype,
+        'insertSurveyMetadataPublishRecord'
+      );
+
+      try {
+        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
+        expect.fail();
+      } catch (error) {
+        expect((error as Error).message).to.include('101 people would be sent to BioHub as submitters');
+        expect(getKeycloakServiceTokenStub).to.not.have.been.called;
+        expect(_initiateSubmissionUploadStub).to.not.have.been.called;
+        expect(insertSurveyMetadataPublishRecordStub).to.not.have.been.called;
+      }
+    });
+  });
+
+  describe('_buildSubmitters', () => {
+    const platformService = new PlatformService(getMockDBConnection());
+
+    it('returns the publisher first, with only the fields BioHub accepts', () => {
+      const submitters = platformService._buildSubmitters({ ...publisher, extra: 'field' } as any, [
+        { ...buildSubmitterCandidate(2), email: 'user2@example.com', display_name: 'User Two' } as SubmitterCandidate
+      ]);
+
+      expect(submitters).to.eql([
+        publisher,
+        { guid: 'guid-2', identifier: 'USER2', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR }
+      ]);
+    });
+
+    it('removes duplicate GUIDs, ignoring case', () => {
+      const submitters = platformService._buildSubmitters(publisher, [
+        // The publisher is also a participant
+        buildSubmitterCandidate(1, { user_guid: publisher.guid.toUpperCase() }),
+        buildSubmitterCandidate(2, { user_guid: 'ABCDEF-2' }),
+        buildSubmitterCandidate(3, { user_guid: 'abcdef-2' })
+      ]);
+
+      expect(submitters).to.eql([
+        publisher,
+        { guid: 'ABCDEF-2', identifier: 'USER2', identitySource: SYSTEM_IDENTITY_SOURCE.IDIR }
+      ]);
+    });
+
+    it('leaves out users whose identity source BioHub does not support', () => {
+      const submitters = platformService._buildSubmitters(publisher, [
+        buildSubmitterCandidate(2, { identity_source: SYSTEM_IDENTITY_SOURCE.SYSTEM }),
+        buildSubmitterCandidate(3, { identity_source: SYSTEM_IDENTITY_SOURCE.DATABASE }),
+        buildSubmitterCandidate(4, { identity_source: SYSTEM_IDENTITY_SOURCE.BCEID_BASIC }),
+        buildSubmitterCandidate(5, { identity_source: SYSTEM_IDENTITY_SOURCE.BCEID_BUSINESS })
+      ]);
+
+      expect(submitters).to.eql([
+        publisher,
+        { guid: 'guid-4', identifier: 'USER4', identitySource: SYSTEM_IDENTITY_SOURCE.BCEID_BASIC },
+        { guid: 'guid-5', identifier: 'USER5', identitySource: SYSTEM_IDENTITY_SOURCE.BCEID_BUSINESS }
+      ]);
+    });
+
+    it('leaves out ended users and users with no GUID or identifier', () => {
+      const submitters = platformService._buildSubmitters(publisher, [
+        buildSubmitterCandidate(2, { record_end_date: '2026-01-01' }),
+        buildSubmitterCandidate(3, { user_guid: null }),
+        buildSubmitterCandidate(4, { user_guid: '' }),
+        buildSubmitterCandidate(5, { user_identifier: '' })
+      ]);
+
+      expect(submitters).to.eql([publisher]);
+    });
+
+    it('accepts exactly the maximum number of submitters', () => {
+      const users = Array.from({ length: BIOHUB_MAX_SUBMITTERS - 1 }, (_, index) => buildSubmitterCandidate(index + 2));
+
+      const submitters = platformService._buildSubmitters(publisher, users);
+
+      expect(submitters).to.have.length(BIOHUB_MAX_SUBMITTERS);
+    });
+
+    it('does not count duplicates or left out users towards the maximum', () => {
+      const users = [
+        ...Array.from({ length: BIOHUB_MAX_SUBMITTERS - 1 }, (_, index) => buildSubmitterCandidate(index + 2)),
+        buildSubmitterCandidate(500, { user_guid: 'GUID-2' }),
+        buildSubmitterCandidate(501, { identity_source: SYSTEM_IDENTITY_SOURCE.SYSTEM }),
+        buildSubmitterCandidate(502, { record_end_date: '2026-01-01' })
+      ];
+
+      const submitters = platformService._buildSubmitters(publisher, users);
+
+      expect(submitters).to.have.length(BIOHUB_MAX_SUBMITTERS);
+    });
+
+    it('throws an error, and does not cut the list, when there are more than the maximum number of submitters', () => {
+      const users = Array.from({ length: BIOHUB_MAX_SUBMITTERS }, (_, index) => buildSubmitterCandidate(index + 2));
+
+      expect(() => platformService._buildSubmitters(publisher, users)).to.throw(
+        'Failed to publish survey, 101 people would be sent to BioHub as submitters, but BioHub accepts at most 100.'
+      );
     });
   });
 
@@ -922,6 +1144,11 @@ describe('PlatformService', () => {
   });
 
   describe('submitSurveyToBioHub - flattening and TAR creation', () => {
+    beforeEach(() => {
+      sinon.stub(SurveyService.prototype, 'getSurveyData').resolves({ project_id: 20 } as any);
+      sinon.stub(ProjectParticipationService.prototype, 'getProjectParticipants').resolves([]);
+    });
+
     afterEach(() => {
       sinon.restore();
     });
@@ -990,7 +1217,7 @@ describe('PlatformService', () => {
       sinon.stub(PlatformService.prototype, '_uploadTarFileParts').resolves([{ PartNumber: 1, ETag: 'etag-123' }]);
       sinon.stub(PlatformService.prototype, '_completeSubmissionUpload').resolves();
 
-      await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, []);
+      await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
 
       // Verify flattening was called
       expect(flattenToBlockModelStub).to.have.been.calledOnce;
@@ -1030,7 +1257,7 @@ describe('PlatformService', () => {
 
       // Should throw error since flattening is required for the upload flow
       try {
-        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, []);
+        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
         expect.fail('Should have thrown an error');
       } catch (error) {
         expect((error as Error).message).to.include('File system error');
@@ -1077,7 +1304,7 @@ describe('PlatformService', () => {
 
       // Should throw error since TAR creation is required for the upload flow
       try {
-        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, []);
+        await platformService.submitSurveyToBioHub(1, { submissionComment: 'test' }, publisher);
         expect.fail('Should have thrown an error');
       } catch (error) {
         expect((error as Error).message).to.include('TAR creation error');
@@ -1121,7 +1348,8 @@ describe('PlatformService', () => {
       const extract = tarStream.extract();
       extract.on('entry', (header, stream, next) => {
         const chunks: Buffer[] = [];
-        stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+        // tar-stream types entry chunks as unknown; a pack's entries carry Buffers.
+        stream.on('data', (chunk) => chunks.push(chunk as Buffer));
         stream.on('end', () => {
           entries.set(header.name, Buffer.concat(chunks).toString());
           next();
@@ -1888,7 +2116,39 @@ describe('PlatformService', () => {
         await platformService._initiateSubmissionUpload('token', 1024, surveyDataPackage, 'comment', null);
         expect.fail('Should have thrown an error');
       } catch (error) {
-        expect((error as Error).message).to.include('Failed to initiate submission upload to BioHub');
+        expect((error as Error).message).to.equal('Failed to initiate submission upload to BioHub');
+      }
+    });
+
+    it('should include the reason when BioHub rejects the request', async () => {
+      process.env.BACKBONE_INTERNAL_API_HOST = 'http://backbone-host.dev/';
+      process.env.BACKBONE_SUBMISSION_UPLOAD_PATH = '/api/submission';
+
+      const platformService = new PlatformService(getMockDBConnection());
+
+      sinon.stub(axios, 'post').rejects(
+        new AxiosError('Request failed with status code 401', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 401,
+          statusText: 'Unauthorized',
+          data: { name: 'Unauthorized', status: 401, message: 'User account is inactive' }
+        } as any)
+      );
+
+      try {
+        await platformService._initiateSubmissionUpload(
+          'token',
+          1024,
+          { name: 'Test Survey' } as any,
+          'comment',
+          null,
+          [publisher]
+        );
+        expect.fail('Should have thrown an error');
+      } catch (error) {
+        expect((error as ApiError).message).to.equal(
+          'Failed to initiate submission upload to BioHub: User account is inactive'
+        );
+        expect((error as ApiError).errors).to.eql([{ status: 401, message: 'User account is inactive' }]);
       }
     });
   });

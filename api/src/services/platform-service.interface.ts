@@ -33,6 +33,10 @@ export interface CreateSubmissionRequest {
   name: string;
   description: string;
   comment: string;
+  /**
+   * People BioHub adds, with the caller, to the team of the new submission and of its first upload. Members of the
+   * submission team have access to the whole submission, including secured features.
+   */
   submitters?: SubmissionSubmitter[];
   blueprint_id?: number;
 }
@@ -43,6 +47,10 @@ export interface CreateExistingSubmissionUploadRequest {
   name?: string;
   description?: string;
   comment?: string;
+  /**
+   * People BioHub adds, with the caller, to the team of the new upload only. They may manage that upload, but are not
+   * added to the team of the submission, so this gives them no access to the submission.
+   */
   submitters?: SubmissionSubmitter[];
   blueprint_id?: number;
 }
