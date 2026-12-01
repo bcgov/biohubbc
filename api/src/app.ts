@@ -1,6 +1,5 @@
 import express, { NextFunction, Request, Response } from 'express';
 import { initialize } from 'express-openapi';
-import multer from 'multer';
 import { fileURLToPath } from 'node:url';
 import { OpenAPIV3 } from 'openapi-types';
 import path from 'path';
@@ -12,6 +11,7 @@ import {
   getCritterbaseProxyMiddleware,
   replaceAuthorizationHeaderMiddleware
 } from './middleware/critterbase-proxy';
+import { getFileUploadRequestHandler } from './middleware/file-upload';
 import { rootAPIDoc } from './openapi/root-api-doc';
 import { authenticateRequest, authenticateRequestOptional } from './request-handlers/security/authentication';
 import { initRequestStorage } from './utils/async-request-storage';
@@ -19,22 +19,22 @@ import { loadEnvironmentVariables } from './utils/env-config';
 import { scanFileForVirus } from './utils/file-utils';
 import { getLogger } from './utils/logger';
 
-// Load and validate the environment variables
-loadEnvironmentVariables();
+// Load and validate the environment variables. Use the parsed values, as `process.env` values are always strings.
+const env = loadEnvironmentVariables();
 
 const defaultLog = getLogger('app');
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HOST = process.env.API_HOST;
-const PORT = process.env.API_PORT;
+const HOST = env.API_HOST;
+const PORT = env.API_PORT;
 
 // Max size of the body of the request (bytes)
-const MAX_REQ_BODY_SIZE = process.env.MAX_REQ_BODY_SIZE;
+const MAX_REQ_BODY_SIZE = env.MAX_REQ_BODY_SIZE;
 // Max number of files in a single request
-const MAX_UPLOAD_NUM_FILES = process.env.MAX_UPLOAD_NUM_FILES;
+const MAX_UPLOAD_NUM_FILES = env.MAX_UPLOAD_NUM_FILES;
 // Max size of a single file (bytes)
-const MAX_UPLOAD_FILE_SIZE = process.env.MAX_UPLOAD_FILE_SIZE;
+const MAX_UPLOAD_FILE_SIZE = env.MAX_UPLOAD_FILE_SIZE;
 
 // Get initial express app
 const app: express.Express = express();
@@ -83,10 +83,7 @@ const openAPIFramework = initialize({
   consumesMiddleware: {
     'application/json': express.json({ limit: MAX_REQ_BODY_SIZE }),
     'multipart/form-data': function (req, res, next) {
-      const multerRequestHandler = multer({
-        storage: multer.memoryStorage(), // TODO change to local/PVC storage and stream file uploads to S3?
-        limits: { fileSize: MAX_UPLOAD_FILE_SIZE }
-      }).array('media', MAX_UPLOAD_NUM_FILES);
+      const multerRequestHandler = getFileUploadRequestHandler(MAX_UPLOAD_FILE_SIZE, MAX_UPLOAD_NUM_FILES);
 
       /**
        * Multer transforms and moves the incoming files from `req.body.media` --> `req.files`.

@@ -19,11 +19,12 @@ export class PostgisRepository extends BaseRepository {
   async getGeoJsonGeometryAsWkt(geometry: Geometry, srid: Srid): Promise<string> {
     const knex = getKnex();
 
+    // The SRID must be cast, otherwise Postgres infers text and selects the ST_Transform overload for a PROJ string
     const queryBuilder = knex
       .queryBuilder()
       .select(
         knex.raw(
-          'public.ST_AsText(public.ST_TRANSFORM(public.ST_Force2D(public.ST_GeomFromGeoJSON(?)), ?)) as geometry',
+          'public.ST_AsText(public.ST_TRANSFORM(public.ST_Force2D(public.ST_GeomFromGeoJSON(?)), ?::integer)) as geometry',
           [JSON.stringify(geometry), srid]
         )
       );

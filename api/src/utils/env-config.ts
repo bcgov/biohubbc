@@ -4,7 +4,7 @@ import { getLogger } from './logger';
 const defaultLog = getLogger('src/utils/env-config.ts');
 
 const ZodEnvString = z.string().trim().min(1, { message: 'Required' }); // '' or ' ' are invalid
-const ZodEnvNumber = z.coerce.number().min(1, { message: 'Required and must be a positive value.' }); // -1 is invalid
+const ZodEnvNumber = z.coerce.number().int().min(1, { message: 'Required and must be a positive integer.' }); // -1 and 1.5 are invalid
 
 // Schema for environment configuration
 export const EnvSchema = z.object({
@@ -119,16 +119,19 @@ const loadEnvironmentVariablesCore = (): Env => {
 };
 
 /**
- * Get an environment variable by name.
+ * Get an environment variable by name, parsed and validated against the Zod schema.
+ *
+ * Note: `process.env` values are always strings. Prefer this function over `process.env` for non-string variables.
  *
  * Tests can mock this function to return a specific value to prevent direct access to process.env.
  *
  * @template EnvKey
  * @param {EnvKey} envVariable The environment variable to get
- * @returns {*} {Env[EnvKey]} The environment variable value
+ * @returns {*} {Env[EnvKey]} The parsed environment variable value
+ * @throws {z.ZodError} If the environment variable is missing or invalid
  */
 const getEnvironmentVariableCore = <EnvKey extends keyof Env>(envVariable: EnvKey): Env[EnvKey] => {
-  return process.env[envVariable] as Env[EnvKey];
+  return EnvSchema.shape[envVariable].parse(process.env[envVariable]) as Env[EnvKey];
 };
 
 export const envConfigDependencies = {
