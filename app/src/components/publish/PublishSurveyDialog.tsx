@@ -14,6 +14,7 @@ import { SubmitBiohubI18N, SubmitSurveyBiohubI18N } from 'constants/i18n';
 import { DialogContext } from 'contexts/dialogContext';
 import { SurveyContext } from 'contexts/surveyContext';
 import { Formik, FormikProps } from 'formik';
+import { APIError } from 'hooks/api/useAxios';
 import { useBiohubApi } from 'hooks/useBioHubApi';
 import useDataLoader from 'hooks/useDataLoader';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -103,23 +104,23 @@ const PublishSurveyDialog = (props: IPublishSurveyIdDialogProps) => {
   const handleSubmit = async (values: ISubmitSurvey) => {
     setIsSubmitting(true);
 
-    return biohubApi.publish
-      .publishSurveyData(surveyContext.projectId, surveyContext.surveyId, values)
-      .then(() => {
-        setShowSuccessDialog(true);
-      })
-      .catch(() => {
-        setShowSuccessDialog(false);
-        showErrorDialog({
-          dialogTitle: SubmitBiohubI18N.submitBiohubErrorTitle,
-          dialogText: SubmitBiohubI18N.submitBiohubErrorText
-        });
-      })
-      .finally(() => {
-        surveyContext.surveyDataLoader.refresh(surveyContext.projectId, surveyContext.surveyId);
-        setIsSubmitting(false);
-        props.onClose();
+    try {
+      await biohubApi.publish.publishSurveyData(surveyContext.projectId, surveyContext.surveyId, values);
+
+      setShowSuccessDialog(true);
+    } catch (error) {
+      setShowSuccessDialog(false);
+      showErrorDialog({
+        dialogTitle: SubmitBiohubI18N.submitBiohubErrorTitle,
+        dialogText: SubmitBiohubI18N.submitBiohubErrorText,
+        // Show the reason, for example a rejection from BioHub
+        dialogError: (error as APIError).message
       });
+    } finally {
+      surveyContext.surveyDataLoader.refresh(surveyContext.projectId, surveyContext.surveyId);
+      setIsSubmitting(false);
+      props.onClose();
+    }
   };
 
   if (!surveyWithDetails || (props.open && publishFeaturesDataLoader.isLoading && !publishFeaturesDataLoader.data)) {

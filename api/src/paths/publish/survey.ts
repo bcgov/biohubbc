@@ -22,7 +22,7 @@ export const POST: Operation = [
           discriminator: 'SystemRole'
         },
         {
-          validProjectPermissions: [PROJECT_PERMISSION.COORDINATOR, PROJECT_PERMISSION.COLLABORATOR],
+          validProjectPermissions: [PROJECT_PERMISSION.COORDINATOR],
           projectId: Number(req.body.projectId),
           discriminator: 'ProjectPermission'
         }
@@ -172,14 +172,13 @@ export function publishSurvey(): RequestHandler {
         throw new HTTP400('Authenticated user does not have a BioHub-compatible identity.');
       }
 
-      const submitters: SubmissionSubmitter[] = [
-        {
-          guid: systemUser.user_guid,
-          identifier: systemUser.user_identifier,
-          identitySource: systemUser.identity_source
-        }
-      ];
-      const response = await platformService.submitSurveyToBioHub(surveyId, data, submitters);
+      // The service decides who else is sent to BioHub, which depends on whether this is the first publish
+      const publisher: SubmissionSubmitter = {
+        guid: systemUser.user_guid,
+        identifier: systemUser.user_identifier,
+        identitySource: systemUser.identity_source
+      };
+      const response = await platformService.submitSurveyToBioHub(surveyId, data, publisher);
 
       await connection.commit();
 

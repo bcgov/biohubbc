@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import qs from 'qs';
 import * as tarStream from 'tar-stream';
 import { URL } from 'url';
+import { PROJECT_ROLE } from '../constants/roles';
 import { IDBConnection } from '../database/db';
 import { ApiError, ApiErrorType, ApiGeneralError } from '../errors/api-error';
 import { formatAxiosError } from '../errors/axios-error';
@@ -18,10 +19,12 @@ import {
   PUBLISHABLE_FEATURE_TYPE_PARENTS,
   PUBLISHABLE_FEATURE_TYPES
 } from '../models/biohub-create';
+import { SystemUserWithRoles } from '../models/system-user-view';
 import { ISurveyAttachment, ISurveyReportAttachment } from '../repositories/attachment-repository';
 import { getEnvironmentVariable } from '../utils/env-config';
 import { isFeatureFlagPresent } from '../utils/feature-flag-utils';
 import { getFileFromS3 } from '../utils/file-utils';
+import { isBioHubIdentitySource } from '../utils/keycloak-utils';
 import { getLogger } from '../utils/logger';
 import { AttachmentService } from './attachment-service';
 import { CodeService } from './code-service';
@@ -45,6 +48,7 @@ import {
   UploadResult,
   UploadTarFilePartsOptions
 } from './platform-service.interface';
+import { ProjectParticipationService } from './project-participation-service';
 import { SamplePeriodService } from './sample-period-service';
 import { SampleSiteService } from './sample-site-service';
 import { SampleTechniqueService } from './sample-technique-service';
@@ -102,6 +106,17 @@ export enum TARBALL_FILE_ROLE {
 // Submission archives are gzip-compressed. BioHub signs the upload URLs for the matching content type.
 const SUBMISSION_ARCHIVE_FORMAT: SubmissionArchiveFormat = 'tar.gz';
 const SUBMISSION_ARCHIVE_CONTENT_TYPE = 'application/gzip';
+
+// BioHub rejects a request that has more submitters than this.
+export const BIOHUB_MAX_SUBMITTERS = 100;
+
+/**
+ * A SIMS user who may be sent to BioHub as a submitter.
+ */
+export type SubmitterCandidate = Pick<
+  SystemUserWithRoles,
+  'system_user_id' | 'user_guid' | 'user_identifier' | 'identity_source' | 'record_end_date'
+>;
 
 const getBackboneInternalApiHost = () => getEnvironmentVariable('BACKBONE_INTERNAL_API_HOST');
 const getBackboneTaxonTsnPath = () => getEnvironmentVariable('BIOHUB_TAXON_TSN_PATH');
@@ -454,16 +469,19 @@ export class PlatformService extends DBService {
   /**
    * Submit survey to BioHub.
    *
+   * The first publish creates the BioHub submission, and its submitters become the submission's team. A re-publish
+   * adds an upload to that submission, and does not give anyone access to it.
+   *
    * @param {number} surveyId
    * @param {{ submissionComment: string }} data
-   * @param {SubmissionSubmitter[]} submitters
+   * @param {SubmissionSubmitter} publisher - The person publishing
    * @return {*}  {Promise<{ submission_uuid: string }>}
    * @memberof PlatformService
    */
   async submitSurveyToBioHub(
     surveyId: number,
     data: PublishSurveyData,
-    submitters: SubmissionSubmitter[]
+    publisher: SubmissionSubmitter
   ): Promise<{ submission_uuid: string }> {
     const includeFeatureTypes = this.normalizePublishFeatureTypes(data.featureTypes);
 
@@ -476,6 +494,9 @@ export class PlatformService extends DBService {
     // If survey was previously published, use existing submission_uuid for re-publish endpoint
     const existingPublishRecord = await this.historyPublishService.getSurveyMetadataPublishRecord(surveyId);
     const existingSubmissionUuid = existingPublishRecord?.submission_uuid ?? null;
+
+    // Build the submitters before the archive, so that an invalid list fails before any work is done
+    const submitters = await this._getSurveySubmitters(surveyId, publisher, existingSubmissionUuid !== null);
 
     // Get keycloak token for SIMS service client account
     const keycloakService = new KeycloakService();
@@ -602,6 +623,115 @@ export class PlatformService extends DBService {
     });
 
     return { submission_uuid: submissionUuid };
+  }
+
+  /**
+   * Gets the submitters to send to BioHub when publishing a survey.
+   *
+   * - First publish: the person publishing and every participant of the survey's project. BioHub adds them to the team
+   *   of the new submission, which gives them access to the whole submission, including secured features. BioHub has
+   *   no way to add people to that team later.
+   * - Re-publish: the person publishing and the Coordinators of the survey's project. BioHub adds them to the team of
+   *   the new upload, which only allows them to manage that upload, and only if they are also on the team of the
+   *   submission. It does not give them access to the submission.
+   *
+   * @param {number} surveyId
+   * @param {SubmissionSubmitter} publisher - The person publishing
+   * @param {boolean} isRepublish - True when the survey already has a BioHub submission
+   * @return {*}  {Promise<SubmissionSubmitter[]>}
+   * @memberof PlatformService
+   */
+  async _getSurveySubmitters(
+    surveyId: number,
+    publisher: SubmissionSubmitter,
+    isRepublish: boolean
+  ): Promise<SubmissionSubmitter[]> {
+    const surveyData = await new SurveyService(this.connection).getSurveyData(surveyId);
+    const projectParticipants = await new ProjectParticipationService(this.connection).getProjectParticipants(
+      surveyData.project_id
+    );
+
+    if (isRepublish) {
+      const projectCoordinators = projectParticipants.filter((participant) =>
+        participant.project_role_names.includes(PROJECT_ROLE.COORDINATOR)
+      );
+
+      return this._buildSubmitters(publisher, projectCoordinators);
+    }
+
+    return this._buildSubmitters(publisher, projectParticipants);
+  }
+
+  /**
+   * Builds the list of submitters to send to BioHub: the person publishing, followed by the given SIMS users.
+   *
+   * Users that BioHub would reject are left out and logged: ended users, users with no GUID or identifier, and users
+   * whose identity source BioHub does not support (for example a service account). One such entry makes BioHub reject
+   * the whole request.
+   *
+   * Duplicates are removed by GUID, ignoring case, as BioHub does.
+   *
+   * @param {SubmissionSubmitter} publisher - The person publishing
+   * @param {SubmitterCandidate[]} users - The SIMS users who need access to the submission
+   * @throws {ApiGeneralError} If there are more submitters than BioHub accepts
+   * @return {*}  {SubmissionSubmitter[]}
+   * @memberof PlatformService
+   */
+  _buildSubmitters(publisher: SubmissionSubmitter, users: SubmitterCandidate[]): SubmissionSubmitter[] {
+    const submittersByGuid = new Map<string, SubmissionSubmitter>([
+      [
+        publisher.guid.toLowerCase(),
+        { guid: publisher.guid, identifier: publisher.identifier, identitySource: publisher.identitySource }
+      ]
+    ]);
+    const excludedUsers: { system_user_id: number; reason: string }[] = [];
+
+    for (const user of users) {
+      if (user.record_end_date) {
+        excludedUsers.push({ system_user_id: user.system_user_id, reason: 'User is ended' });
+        continue;
+      }
+
+      if (!user.user_guid || !user.user_identifier) {
+        excludedUsers.push({ system_user_id: user.system_user_id, reason: 'User has no GUID or identifier' });
+        continue;
+      }
+
+      if (!isBioHubIdentitySource(user.identity_source)) {
+        excludedUsers.push({
+          system_user_id: user.system_user_id,
+          reason: `Identity source ${user.identity_source} is not supported by BioHub`
+        });
+        continue;
+      }
+
+      const guidKey = user.user_guid.toLowerCase();
+
+      if (!submittersByGuid.has(guidKey)) {
+        submittersByGuid.set(guidKey, {
+          guid: user.user_guid,
+          identifier: user.user_identifier,
+          identitySource: user.identity_source
+        });
+      }
+    }
+
+    if (excludedUsers.length) {
+      defaultLog.warn({
+        label: '_buildSubmitters',
+        message: 'Users left out of the BioHub submitters. BioHub will not add them to the team.',
+        excludedUsers
+      });
+    }
+
+    if (submittersByGuid.size > BIOHUB_MAX_SUBMITTERS) {
+      throw new ApiGeneralError(
+        `Failed to publish survey, ${submittersByGuid.size} people would be sent to BioHub as submitters, but BioHub accepts at most ${BIOHUB_MAX_SUBMITTERS}.`,
+        [{ submitters: submittersByGuid.size, maximum: BIOHUB_MAX_SUBMITTERS }]
+      );
+    }
+
+    return [...submittersByGuid.values()];
   }
 
   /**
@@ -1226,7 +1356,11 @@ export class PlatformService extends DBService {
    * @param {PostSurveySubmissionToBioHubObject} surveyDataPackage - Survey data package
    * @param {string} submissionComment - Comment for the submission
    * @param {string | null} existingSubmissionUuid - When set, initiate upload for this existing submission (re-publish)
-   * @param {SubmissionSubmitter[]} submitters - Users who should receive access
+   * @param {SubmissionSubmitter[]} submitters - On a first publish, the people BioHub adds to the team of the new
+   * submission and of its first upload, which gives them access to the whole submission. On a re-publish, the people
+   * BioHub adds to the team of the new upload only: they may manage that upload, but gain no access to the submission.
+   * BioHub adds the caller (the SIMS service account) itself.
+   * @throws {ApiError} If BioHub rejects the request. The message includes the reason BioHub gave.
    * @return {*}  {Promise<SubmissionUploadInitiateResponse>}
    * @memberof PlatformService
    */
@@ -1313,8 +1447,35 @@ export class PlatformService extends DBService {
         url: backboneSubmissionUploadUrl,
         error: formatAxiosError(error)
       });
+
+      // BioHub rejects the whole request if, for example, a submitter's BioHub account is inactive. Pass its reason on.
+      const bioHubMessage = this._getBioHubErrorMessage(error);
+
+      if (bioHubMessage) {
+        throw new ApiError(ApiErrorType.UNKNOWN, `Failed to initiate submission upload to BioHub: ${bioHubMessage}`, [
+          { status: formatAxiosError(error).status, message: bioHubMessage }
+        ]);
+      }
+
       throw new ApiError(ApiErrorType.UNKNOWN, 'Failed to initiate submission upload to BioHub');
     }
+  }
+
+  /**
+   * Gets the error message from a BioHub error response.
+   *
+   * @param {unknown} error - The error thrown by the request to BioHub
+   * @return {*}  {(string | null)} The message, or null if the error is not a BioHub response with a message
+   * @memberof PlatformService
+   */
+  _getBioHubErrorMessage(error: unknown): string | null {
+    if (!axios.isAxiosError(error)) {
+      return null;
+    }
+
+    const message = (error.response?.data as { message?: unknown } | undefined)?.message;
+
+    return typeof message === 'string' && message.trim() ? message.trim() : null;
   }
 
   /**
