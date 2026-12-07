@@ -78,11 +78,15 @@ primary() { oc get pod -l postgres-operator.crunchydata.com/cluster=$1,postgres-
    SQL
    ```
    Grant anything it lists on the old cluster first, so the copy has it too.
-3. **Full backup** of the old cluster, and note its label:
+3. **Full backup** of the old cluster. Its backups go straight to S3 and run as Jobs from one CronJob per repo,
+   so start a one-off Job from the daily CronJob (repo2). It runs the same image, configuration and command as
+   the nightly backup.
    ```bash
-   oc exec $OLD-repo-host-0 -c pgbackrest -- pgbackrest backup --stanza=db --repo=2 --type=full
-   oc exec $OLD-repo-host-0 -c pgbackrest -- pgbackrest info --stanza=db
+   oc create job $OLD-repo2-full-pg18-premigration --from=cronjob/$OLD-repo2-full
+   oc wait --for=condition=complete job/$OLD-repo2-full-pg18-premigration --timeout=10m
    ```
+   `oc wait` returns once the Job succeeds; note the time, which is when the backup finished. If it times out,
+   `oc logs job/$OLD-repo2-full-pg18-premigration` shows why. Delete the Job once the migration is done.
 4. **App user secret.** The migration job and the app chart both read `$NEW-pguser-biohub-api`. Copy the old one
    so the app keeps its credentials:
    ```bash
