@@ -23,7 +23,8 @@ import { ICritterDetailedResponse, ICritterSimpleResponse } from './useCritterAp
  * @interface ICreateSurveyRequest
  */
 export interface ICreateSurveyRequest
-  extends IGeneralInformationForm,
+  extends
+    IGeneralInformationForm,
     IPurposeAndMethodologyForm,
     IProprietaryDataForm,
     IAgreementsForm,
