@@ -82,11 +82,17 @@ primary() { oc get pod -l postgres-operator.crunchydata.com/cluster=$1,postgres-
    so start a one-off Job from the daily CronJob (repo2). It runs the same image, configuration and command as
    the nightly backup.
    ```bash
-   oc create job $OLD-repo2-full-pg18-premigration --from=cronjob/$OLD-repo2-full
-   oc wait --for=condition=complete job/$OLD-repo2-full-pg18-premigration --timeout=10m
+   oc create job $OLD-repo2-full-pg18-premigration --from=cronjob/$OLD-repo2-full --dry-run=client -o json \
+     | jq '.spec.template.spec.containers[0].command += ["--archive-timeout=600"] | .spec.backoffLimit = 1' \
+     | oc apply -f -
+   oc wait --for=condition=complete job/$OLD-repo2-full-pg18-premigration --timeout=60m
    ```
-   `oc wait` returns once the Job succeeds; note the time, which is when the backup finished. If it times out,
-   `oc logs job/$OLD-repo2-full-pg18-premigration` shows why. Delete the Job once the migration is done.
+   A full backup ends by waiting for its last WAL segment to reach S3, and pgBackRest's default wait of 60
+   seconds is shorter than a single push takes when the object store is slow (up to 2.5 minutes each in DEV).
+   `--archive-timeout=600` gives it 10 minutes, and the 60-minute `oc wait` covers a slow copy of the data files:
+   SIMS DEV's 571 MB took 28 minutes on that store. `oc wait` returns once the Job succeeds; note the time,
+   which is when the backup finished. If it fails, `oc logs job/$OLD-repo2-full-pg18-premigration` shows why.
+   Delete the Job once the migration is done.
 4. **App user secret.** The migration job and the app chart both read `$NEW-pguser-biohub-api`. Copy the old one
    so the app keeps its credentials:
    ```bash
