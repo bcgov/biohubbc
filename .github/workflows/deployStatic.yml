@@ -1,5 +1,9 @@
 # Static Deploy On OpenShift
 # Builds and Deploys merged PR's to persistent pods/services/routes/etc in the OpenShift Dev or Test or Prod environment.
+#
+# A nightly scheduled run also deploys dev, but only when Dependabot merged something in the past
+# day. dependabotAutoMerge.yml merges with GITHUB_TOKEN, which starts no workflows, so those
+# merges never trigger the pull_request event below.
 name: Static Deploy on OpenShift
 
 on:
@@ -10,6 +14,10 @@ on:
       - test
       - prod
   workflow_dispatch:
+  schedule:
+    # 08:00 UTC: midnight Pacific in winter, 1am in summer (cron is UTC and ignores DST). Runs
+    # against the default branch, so it always deploys dev.
+    - cron: "0 8 * * *"
 
 permissions:
   contents: read
@@ -24,10 +32,36 @@ jobs:
     name: Print Env variables
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     outputs:
       timestamp: ${{ steps.set-timestamp.outputs.value }}
+      deploy: ${{ steps.gate.outputs.deploy }}
     steps:
+      # Merged PRs and manual runs always deploy. A scheduled run deploys only if Dependabot
+      # merged into the branch in the past 24 hours; otherwise it would rebuild and restart dev
+      # every night for nothing.
+      - name: Check for Dependabot merges to deploy
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "schedule" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          count="$(gh api "repos/${REPO}/commits?sha=${GITHUB_REF_NAME}&since=${since}&per_page=100" \
+            --jq '[.[] | select(.author.login == "dependabot[bot]")] | length')"
+          echo "Dependabot commits on ${GITHUB_REF_NAME} since ${since}: ${count}"
+          if [ "${count}" -gt 0 ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set timestamp (yymmddhhiiss)
         id: set-timestamp
         run: echo "value=$(TZ=America/Vancouver date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
@@ -46,7 +80,10 @@ jobs:
     name: Checkout and cache target branch
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    # Every later job depends on this one, so when the gate says there is nothing to deploy they
+    # are all skipped with it.
+    if: ${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      needs.checkEnv.outputs.deploy == 'true' }}
     outputs:
       timestamp: ${{ needs.checkEnv.outputs.timestamp }}
     needs:
@@ -73,7 +110,7 @@ jobs:
     name: Build App Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     env:
       IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
@@ -118,7 +155,7 @@ jobs:
     name: Build Database Setup Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     env:
       IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
@@ -163,7 +200,7 @@ jobs:
     name: Build API Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     env:
       IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
@@ -208,7 +245,7 @@ jobs:
     name: Deploy Helm Chart
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     env:
       BUILD_TAG: ${{ needs.checkoutRepo.outputs.timestamp }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
@@ -279,7 +316,7 @@ jobs:
     name: Prune Old Image Tags
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     needs:
       - deployHelmChart
     env:

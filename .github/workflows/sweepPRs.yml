@@ -10,6 +10,11 @@
 # in "-dev-<number>", both in the -dev namespace. Static environments ("-dev-deploy"), the
 # Crunchy pgdata volumes and clamav are never matched. A PR whose state cannot be resolved is
 # skipped rather than deleted, so a GitHub API hiccup can never destroy a live environment.
+#
+# PR image tags ("build-1.0.0-<number>") in -tools are swept too, once the PR is closed. Merges
+# made by dependabotAutoMerge.yml use GITHUB_TOKEN, which starts no workflows, so cleanPR.yml
+# never runs for those PRs and this is the only place their tags are removed. Tags of open PRs,
+# and every static build tag ("build-1.0.0-<timestamp>-<env>"), are left alone.
 name: Sweep Stale PR Environments
 
 on:
@@ -124,4 +129,65 @@ jobs:
             echo "- releases kept (PR open): ${kept}"
             echo "- releases skipped (PR state unresolvable): ${skipped}"
             echo "- orphaned PVCs deleted: ${orphans}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Sweep stale PR image tags
+        env:
+          TOOLS_NAMESPACE: ${{ vars.OPENSHIFT_LICENSE_PLATE }}-tools
+          # The image streams cleanPR.yml removes PR tags from.
+          IMAGES: biohubbc-app biohubbc-api biohubbc-db biohubbc-db-setup
+          # Scheduled runs always delete; manual runs honour the dry_run input (default true).
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          echo "Sweeping PR image tags in ${TOOLS_NAMESPACE} (dry_run=${DRY_RUN})"
+          removed=0; skipped=0
+
+          # Set $state to the PR's state ("open", "closed", or "" when it cannot be resolved). Each
+          # PR is looked up once, since every image stream carries the same PR numbers. Called
+          # directly rather than in $(...) so the cache survives between calls.
+          declare -A pr_states
+          lookup_pr_state() {
+            if [ -z "${pr_states[$1]+set}" ]; then
+              pr_states[$1]="$(gh api "repos/${REPO}/pulls/$1" --jq '.state' 2>/dev/null || true)"
+            fi
+            state="${pr_states[$1]}"
+          }
+
+          for image in ${IMAGES}; do
+            echo "--- ${image} ---"
+            # Only bare PR tags match; static tags end in an environment suffix.
+            tags="$(oc get is "${image}" -n "${TOOLS_NAMESPACE}" -o json 2>/dev/null \
+              | jq -r '(.status.tags // [])[].tag | select(test("^build-1\\.0\\.0-[0-9]+$"))' || true)"
+
+            for tag in ${tags}; do
+              pr="${tag#build-1.0.0-}"
+              lookup_pr_state "${pr}"
+
+              if [ -z "${state}" ]; then
+                echo "  ${tag}: cannot resolve PR #${pr}; keeping"
+                skipped=$((skipped + 1))
+              elif [ "${state}" != "open" ]; then
+                echo "  ${tag}: PR #${pr} is ${state}; deleting"
+                if [ "${DRY_RUN}" = "true" ]; then
+                  removed=$((removed + 1))
+                elif oc tag -d "${image}:${tag}" --namespace "${TOOLS_NAMESPACE}"; then
+                  removed=$((removed + 1))
+                else
+                  echo "  ${tag}: delete failed; leaving it for the next run"
+                fi
+              fi
+            done
+          done
+
+          {
+            echo ""
+            echo "### PR image tag sweep (${TOOLS_NAMESPACE})"
+            echo ""
+            echo "- dry run: \`${DRY_RUN}\`"
+            echo "- tags removed (PR closed or merged): ${removed}"
+            echo "- tags skipped (PR state unresolvable): ${skipped}"
           } >> "${GITHUB_STEP_SUMMARY}"
