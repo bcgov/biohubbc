@@ -23,7 +23,7 @@ jobs:
           LOCAL_VAR=$(echo 'cypressidir$CYPRESS_PW' | base64)
           sed -i 's/@pw@/'$LOCAL_VAR'/g' dev.context
       - name: ZAP Scan
-        uses: zaproxy/action-full-scan@v0.3.0
+        uses: zaproxy/action-full-scan@v0.13.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           docker_name: "owasp/zap2docker-stable"
