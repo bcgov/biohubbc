@@ -1,16 +1,26 @@
+# Every PR raised here is merged automatically once the required checks pass (see
+# workflows/dependabotAutoMerge.yml). The ignore rules below are what keep that safe: version
+# updates are limited to minor and patch releases, so each PR is either a security fix or a
+# minor/patch bump.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      time: "18:00"
+      interval: "daily"
+      time: "20:00"
       timezone: "America/Vancouver"
     commit-message:
       prefix: "SIMSBIOHUB-000"
     labels:
       - "Ready For Review"
     open-pull-requests-limit: 1
+    # Major versions are never raised as version updates; they are upgraded by hand. Security
+    # updates ignore this rule, so a vulnerability whose only fix is a new major still gets a PR.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       actions:
         patterns:
@@ -23,17 +33,22 @@ updates:
       - "/database"
       - "/testing/e2e"
     schedule:
-      interval: "weekly"
-      time: "18:00"
+      interval: "daily"
+      time: "20:00"
       timezone: "America/Vancouver"
     commit-message:
       prefix: "SIMSBIOHUB-000"
     labels:
       - "Ready For Review"
     open-pull-requests-limit: 4
+    # Major versions are never raised as version updates; they are upgraded by hand. Security
+    # updates ignore this rule, so a vulnerability whose only fix is a new major still gets a PR.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     # Each group raises one pull request spanning every directory above that has updates, so a
-    # run opens at most one PR per group. Minor and patch updates are kept apart from majors so
-    # the routine bumps can merge while the breaking ones wait for review.
+    # run opens at most one PR per group.
     groups:
       npm-security:
         applies-to: security-updates
@@ -44,11 +59,5 @@ updates:
         update-types:
           - "minor"
           - "patch"
-        patterns:
-          - "*"
-      npm-major:
-        applies-to: version-updates
-        update-types:
-          - "major"
         patterns:
           - "*"

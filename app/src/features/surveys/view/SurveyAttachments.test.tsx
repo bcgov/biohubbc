@@ -538,11 +538,9 @@ describe('SurveyAttachments', () => {
     // Get the backdrop, then get the firstChild because this is where the event listener is attached
     const background = getAllByRole('presentation')[0].firstChild;
 
-    if (!background) {
-      expect.fail('Failed to click background.');
-    }
+    expect(background).not.toBeNull();
 
-    fireEvent.click(background);
+    fireEvent.click(background as ChildNode);
 
     await waitFor(() => {
       expect(queryByText('filename.test')).toBeInTheDocument();
