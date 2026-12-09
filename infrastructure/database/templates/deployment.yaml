@@ -47,7 +47,8 @@ spec:
             - name: PGTZ
               value: {{ .Values.app.timezone }}
           image: {{ .Values.image.registry }}/{{ .Values.image.image }}:{{ include "app.imageTag" . }}
-          imagePullPolicy: IfNotPresent
+          # Every build of a PR pushes to the same tag, so a node's cached copy can be an older build.
+          imagePullPolicy: Always
           ports:
             - containerPort: 5432
               protocol: TCP
