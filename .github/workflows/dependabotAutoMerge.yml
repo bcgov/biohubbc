@@ -1,0 +1,33 @@
+# Dependabot Auto-Merge
+# Turns on GitHub auto-merge for every Dependabot PR, so it squash-merges once the checks that
+# dev's branch protection requires have passed. Which PRs Dependabot raises at all (security
+# updates plus minor/patch version updates, never majors) is decided in dependabot.yml.
+#
+# The merge is made with GITHUB_TOKEN, and GitHub starts no workflows from events that token
+# causes. Static Deploy and Clean PR Artifacts therefore don't run for these merges; the nightly
+# scheduled run in deployStatic.yml deploys them to dev, and sweepPRs.yml removes the PR's
+# preview environment and image tags.
+name: Dependabot Auto-Merge
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enableAutoMerge:
+    name: Enable auto-merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Checking the actor as well as the author means a person pushing to a Dependabot branch
+    # doesn't arm auto-merge for their own commits.
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' }}
+    steps:
+      - name: Enable auto-merge (squash)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"

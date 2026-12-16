@@ -132,11 +132,9 @@ const WFSFeatureGroup: React.FC<IWFSFeatureGroupProps> = (props) => {
       return;
     }
 
-    const newFeatures = await throttledGetFeatures(
-      props.typeName,
-      myBounds.toBBoxString(),
-      props.wfsParams
-    )?.catch(/* catch and ignore errors */);
+    const newFeatures = await throttledGetFeatures(props.typeName, myBounds.toBBoxString(), props.wfsParams)?.catch(
+      /* catch and ignore errors */
+    );
 
     setFeatures(newFeatures);
     // eslint-disable-next-line react-hooks/exhaustive-deps

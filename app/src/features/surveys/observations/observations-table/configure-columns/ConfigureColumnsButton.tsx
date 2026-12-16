@@ -25,8 +25,10 @@ export interface IConfigureColumnsButtonProps {
   columns: GridColDef<IObservationTableRow>[];
 }
 
-export interface IHideableColumn
-  extends Pick<GridColDef<IObservationTableRow>, 'field' | 'headerName' | 'description'> {
+export interface IHideableColumn extends Pick<
+  GridColDef<IObservationTableRow>,
+  'field' | 'headerName' | 'description'
+> {
   options: { name: string; description: string | null }[];
 }
 

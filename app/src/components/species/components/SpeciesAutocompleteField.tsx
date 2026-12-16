@@ -48,10 +48,7 @@ interface ISpeciesAutocompleteFieldProps {
    * @memberof ISpeciesAutocompleteFieldProps
    */
   defaultSpecies?:
-    | ITaxonomy
-    | IPartialTaxonomy
-    | Promise<ITaxonomy | null | undefined>
-    | Promise<IPartialTaxonomy | null | undefined>;
+    ITaxonomy | IPartialTaxonomy | Promise<ITaxonomy | null | undefined> | Promise<IPartialTaxonomy | null | undefined>;
   /**
    * The error message to display.
    *

@@ -114,14 +114,10 @@ const AccessRequestPage: React.FC = () => {
   };
 
   let initialValues:
-    | IIDIRAccessRequestDataObject
-    | IBCeIDBasicAccessRequestDataObject
-    | IBCeIDBusinessAccessRequestDataObject;
+    IIDIRAccessRequestDataObject | IBCeIDBasicAccessRequestDataObject | IBCeIDBusinessAccessRequestDataObject;
 
   let validationSchema:
-    | typeof IDIRRequestFormYupSchema
-    | typeof BCeIDBasicRequestFormYupSchema
-    | typeof BCeIDBusinessRequestFormYupSchema;
+    typeof IDIRRequestFormYupSchema | typeof BCeIDBasicRequestFormYupSchema | typeof BCeIDBusinessRequestFormYupSchema;
 
   let requestForm: ReactElement;
 

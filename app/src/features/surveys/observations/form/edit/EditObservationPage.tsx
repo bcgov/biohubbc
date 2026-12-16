@@ -313,8 +313,8 @@ const EditObservationPage = () => {
 
   // The initial measurement type definitions to use when rendering the form
   const initialMeasurementTypeDefinitions:
-    | (CBQualitativeMeasurementTypeDefinition | CBQuantitativeMeasurementTypeDefinition)[]
-    | undefined = measurementTypeDefinitionsDataLoader.data;
+    (CBQualitativeMeasurementTypeDefinition | CBQuantitativeMeasurementTypeDefinition)[] | undefined =
+    measurementTypeDefinitionsDataLoader.data;
 
   if (!initialObservationFormData || !initialSupplementarySamplingData || !initialMeasurementTypeDefinitions) {
     return <CircularProgress className="pageProgress" size={40} />;

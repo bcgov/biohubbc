@@ -126,17 +126,11 @@ describe('useAxios', () => {
       wrapper: ({ children }: PropsWithChildren) => <AuthProvider {...authConfig}>{children}</AuthProvider>
     });
 
-    await waitFor(async () => {
-      try {
-        await result.current.get('/some/url');
-      } catch (actualError) {
-        expect((actualError as APIError).status).toEqual(401);
+    await expect(result.current.get('/some/url')).rejects.toMatchObject({ status: 401 });
 
-        expect(axiosMock.history['get'].length).toEqual(2);
+    expect(axiosMock.history['get'].length).toEqual(2);
 
-        expect(mockSigninSilent).toHaveBeenCalledTimes(1);
-      }
-    });
+    expect(mockSigninSilent).toHaveBeenCalledTimes(1);
 
     axiosMock.restore();
   });
@@ -156,17 +150,11 @@ describe('useAxios', () => {
       wrapper: ({ children }: PropsWithChildren) => <AuthProvider {...authConfig}>{children}</AuthProvider>
     });
 
-    await waitFor(async () => {
-      try {
-        await result.current.get('/some/url');
-      } catch (actualError) {
-        expect((actualError as APIError).status).toEqual(401);
+    await expect(result.current.get('/some/url')).rejects.toMatchObject({ status: 401 });
 
-        expect(axiosMock.history['get'].length).toEqual(1);
+    expect(axiosMock.history['get'].length).toEqual(1);
 
-        expect(mockSigninSilent).toHaveBeenCalledTimes(1);
-      }
-    });
+    expect(mockSigninSilent).toHaveBeenCalledTimes(1);
 
     axiosMock.restore();
   });
