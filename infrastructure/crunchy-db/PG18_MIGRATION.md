@@ -60,7 +60,7 @@ primary() { oc get pod -l postgres-operator.crunchydata.com/cluster=$1,postgres-
    oc exec $(primary $OLD) -c database -- psql -d $OLD -Atc "SELECT pg_size_pretty(pg_database_size(current_database()))"
    oc get resourcequota,pvc
    ```
-   The new cluster requests one 5Gi volume in DEV, two 10Gi in TEST and two 20Gi in PROD (`values-$ENV.yaml`).
+   The new cluster requests one 5Gi volume in DEV, two 10Gi in TEST and two 30Gi in PROD (`values-$ENV.yaml`).
    In TEST and PROD, confirm they fit once step A5 has released one of the old cluster's volumes. Raise the
    request before step A6 if the database is over half of it.
 2. **Old cluster health and access.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running

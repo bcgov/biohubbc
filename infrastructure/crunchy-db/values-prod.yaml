@@ -4,11 +4,11 @@
 fullnameOverride: biohubbc-db-prod-pg18
 
 instances:
-  # Sized from the database's size on disk, with room to grow; every volume in the namespace counts against
-  # its storage quota. Volumes grow online but never shrink.
+  # Two instances on 30Gi volumes: the database is about 15GB, 11GB of it the audit log, which only grows.
+  # Every volume in the namespace counts against its storage quota. Volumes grow online but never shrink.
   replicas: 2
   dataVolumeClaimSpec:
-    storage: 20Gi
+    storage: 30Gi
   requests:
     cpu: 100m
     memory: 512Mi
