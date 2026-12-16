@@ -4,7 +4,7 @@
 
 ARG POSTGRES_VERSION=18-bookworm
 
-FROM postgres:$POSTGRES_VERSION
+FROM public.ecr.aws/docker/library/postgres:$POSTGRES_VERSION
 
 # read env variables
 ARG TZ=America/Vancouver
