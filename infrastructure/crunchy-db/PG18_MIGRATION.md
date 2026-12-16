@@ -60,9 +60,11 @@ primary() { oc get pod -l postgres-operator.crunchydata.com/cluster=$1,postgres-
    oc exec $(primary $OLD) -c database -- psql -d $OLD -Atc "SELECT pg_size_pretty(pg_database_size(current_database()))"
    oc get resourcequota,pvc
    ```
-   The new cluster requests one 5Gi volume in DEV, two 10Gi in TEST and two 30Gi in PROD (`values-$ENV.yaml`).
+   The new cluster requests one 5Gi volume in DEV, two 10Gi in TEST and two 44Gi in PROD (`values-$ENV.yaml`).
    In TEST and PROD, confirm they fit once step A5 has released one of the old cluster's volumes. Raise the
-   request before step A6 if the database is over half of it.
+   request before step A6 if the database is over a third of it: the restore writes the data and then the
+   same amount again as WAL, which stays on the volume until it is archived, and a full volume crashes the
+   new primary mid-restore.
 2. **Old cluster health and access.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running
    leader and streaming replicas. The migration copies access exactly, gaps included, so check that
    `biohub_api` can use every table it should before copying it. This returns no rows apart from `migration`,
