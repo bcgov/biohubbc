@@ -4,11 +4,13 @@
 fullnameOverride: biohubbc-db-prod-pg18
 
 instances:
-  # Two instances on 30Gi volumes: the database is about 15GB, 11GB of it the audit log, which only grows.
-  # Every volume in the namespace counts against its storage quota. Volumes grow online but never shrink.
+  # Two instances on 44Gi volumes. The database is about 15GB, 11GB of it the audit log, which only grows, and a
+  # restore into a new cluster needs about twice that: the restored data plus the WAL it writes, which stays on
+  # the volume until pgBackRest has archived it. Every volume in the namespace counts against its storage quota.
+  # Volumes grow online but never shrink.
   replicas: 2
   dataVolumeClaimSpec:
-    storage: 30Gi
+    storage: 44Gi
   requests:
     cpu: 100m
     memory: 512Mi

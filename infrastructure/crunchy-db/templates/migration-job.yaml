@@ -183,8 +183,13 @@ spec:
 
               echo "--- Copying role settings (search_path, statement_timeout, ...) from the old cluster ---"
               # Operator-internal roles keep whatever the operator gives them; the comparison below still checks them.
+              # A role's settings live in two places: role-wide (ALTER ROLE r SET), which pg_dumpall writes, and
+              # within one database (ALTER ROLE r IN DATABASE d SET), which pg_dump writes with --create. Both are
+              # copied as the tools write them, so list values such as search_path keep their quoting.
               PGPASSWORD="$OLD_DB_ADMIN_PASS" pg_dumpall -h "$OLD_DB_HOST" -p 5432 -U "$OLD_DB_ADMIN" -l "$OLD_DB_NAME" \
                 --roles-only --no-role-passwords > /tmp/roles.sql
+              PGPASSWORD="$OLD_DB_ADMIN_PASS" pg_dump -h "$OLD_DB_HOST" -p 5432 -U "$OLD_DB_ADMIN" -d "$OLD_DB_NAME" \
+                --create --schema-only --exclude-schema='*' > /tmp/database.sql
               : > /tmp/role-settings.sql
               for role in $(cat /tmp/referenced-roles.txt); do
                 case "$role" in
@@ -192,6 +197,10 @@ spec:
                 esac
                 echo "ALTER ROLE \"$role\" RESET ALL;" >> /tmp/role-settings.sql
                 grep -E "^ALTER ROLE (\"$role\"|$role) SET " /tmp/roles.sql >> /tmp/role-settings.sql || true
+                echo "ALTER ROLE \"$role\" IN DATABASE \"$NEW_DB_NAME\" RESET ALL;" >> /tmp/role-settings.sql
+                grep -E "^ALTER ROLE (\"$role\"|$role) IN DATABASE (\"$OLD_DB_NAME\"|$OLD_DB_NAME) SET " /tmp/database.sql \
+                  | sed -E "s/ IN DATABASE (\"$OLD_DB_NAME\"|$OLD_DB_NAME) SET / IN DATABASE \"$NEW_DB_NAME\" SET /" \
+                  >> /tmp/role-settings.sql || true
               done
               cat /tmp/role-settings.sql
               new_psql -f /tmp/role-settings.sql
