@@ -2,7 +2,7 @@
 # This DockerFile is used for both Openshift deployments and local development (via compose.yml).
 # ########################################################################################################
 
-FROM node:20
+FROM public.ecr.aws/docker/library/node:20
 
 USER 0
 
