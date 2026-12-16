@@ -108,7 +108,7 @@
     "prettier-plugin-organize-imports": "^4.1.0",
     "sinon": "^17.0.1",
     "sinon-chai": "^3.7.0",
-    "tsx": "^4.20.6",
+    "tsx": "^4.23.16",
     "typescript-eslint": "^8.75.0"
   },
   "overrides": {
