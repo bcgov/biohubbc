@@ -29,9 +29,9 @@
     "npm": ">= 10.0.0"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1195.0",
-    "@aws-sdk/lib-storage": "^3.1195.0",
-    "@aws-sdk/s3-request-presigner": "^3.1195.0",
+    "@aws-sdk/client-s3": "^3.1196.0",
+    "@aws-sdk/lib-storage": "^3.1196.0",
+    "@aws-sdk/s3-request-presigner": "^3.1196.0",
     "@turf/bbox": "^6.5.0",
     "@turf/circle": "^6.5.0",
     "@turf/helpers": "^6.5.0",
@@ -39,7 +39,7 @@
     "adm-zip": "^0.6.1",
     "ajv": "^8.20.0",
     "archiver": "^8.0.0",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "clamscan": "^2.2.1",
     "dayjs": "^1.11.10",
     "db-migrate": "^0.11.11",
