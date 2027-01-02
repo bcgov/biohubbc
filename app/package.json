@@ -101,7 +101,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "@vitejs/plugin-react-swc": "^3.11.0",
     "@vitest/coverage-v8": "^4.1.12",
-    "@vitest/eslint-plugin": "^1.6.29",
+    "@vitest/eslint-plugin": "^1.6.30",
     "@xmldom/xmldom": "^0.9.12",
     "axios-mock-adapter": "^2.1.0",
     "eslint-config-prettier": "^10.2.0",
